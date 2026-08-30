@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Ricochet</title>
+<style>
+  :root{
+    --bg:#12121a; --bg2:#1a1a26; --ink:#f0f0f5; --muted:#7a7a90;
+    --paddle:#f4d35e; --ball:#f0f0f5; --accent:#5ecbf4;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+  html,body{margin:0;padding:0;height:100%;background:var(--bg);color:var(--ink);
+    font-family:'Courier New',monospace;overflow:hidden;touch-action:none;user-select:none;}
+  body{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;padding:12px;}
+  .wrap{width:100%;max-width:420px;display:flex;flex-direction:column;gap:10px;}
+  .hud{display:flex;justify-content:space-between;padding:0 4px;}
+  .title{font-size:20px;letter-spacing:3px;font-weight:bold;color:var(--accent);text-transform:uppercase;}
+  .score{font-size:15px;color:var(--muted);}
+  .score b{color:var(--paddle);font-size:18px;}
+  .board-frame{position:relative;width:100%;aspect-ratio:3/4;background:var(--bg2);border-radius:10px;
+    border:1px solid #2a2a3a;box-shadow:inset 0 0 0 6px var(--bg),0 8px 24px rgba(0,0,0,0.4);overflow:hidden;}
+  canvas{display:block;width:100%;height:100%;}
+  .overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    gap:14px;background:rgba(18,18,26,0.9);text-align:center;padding:20px;}
+  .overlay.hidden{display:none;}
+  .overlay h2{margin:0;color:var(--accent);letter-spacing:2px;font-size:22px;}
+  .overlay p{margin:0;color:var(--muted);font-size:13px;line-height:1.6;max-width:260px;}
+  button{font-family:inherit;font-size:14px;letter-spacing:1px;padding:10px 22px;background:var(--paddle);
+    color:#12121a;border:none;border-radius:6px;font-weight:bold;cursor:pointer;text-transform:uppercase;}
+  button:active{transform:scale(0.96);}
+  .hint{text-align:center;color:var(--muted);font-size:11px;letter-spacing:1px;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hud">
+    <div class="title">Ricochet</div>
+    <div class="score">score <b id="score">0</b> &nbsp;·&nbsp; best <b id="best">0</b></div>
+  </div>
+  <div class="board-frame">
+    <canvas id="board"></canvas>
+    <div class="overlay" id="overlay">
+      <h2 id="overlayTitle">Ricochet</h2>
+      <p id="overlayText">Drag left/right to move the paddle. Break every brick without losing the ball.</p>
+      <button id="startBtn">Start</button>
+    </div>
+  </div>
+  <div class="hint">drag anywhere on the board to move</div>
+</div>
+
+<script>
+(function(){
+  const canvas = document.getElementById('board');
+  const ctx = canvas.getContext('2d');
+  const overlay = document.getElementById('overlay');
+  const overlayTitle = document.getElementById('overlayTitle');
+  const overlayText = document.getElementById('overlayText');
+  const startBtn = document.getElementById('startBtn');
+  const scoreEl = document.getElementById('score');
+  const bestEl = document.getElementById('best');
+
+  let W, H, paddle, ball, bricks, score, best, lives, running, raf;
+  const ROWS = 5, COLS = 7;
+  const rowColors = ['#f4d35e','#f4a45e','#f45e6b','#5ecbf4','#8a5ef4'];
+
+  best = parseInt(localStorage.getItem('ricochet-best') || '0', 10) || 0;
+  bestEl.textContent = best;
+
+  function resize(){
+    const size = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    canvas.width = size * devicePixelRatio;
+    canvas.height = h * devicePixelRatio;
+    ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);
+    W = size; H = h;
+    draw();
+  }
+
+  function reset(){
+    score = 0; lives = 3;
+    scoreEl.textContent = score;
+    paddle = { w: W*0.22, h: 12, x: W/2 - W*0.11, y: H - 30, speed: 0 };
+    ball = { x: W/2, y: H - 50, r: 6, dx: W*0.0055, dy: -W*0.0055 };
+    bricks = [];
+    const padTop = 40, padSide = 12, gap = 6;
+    const bw = (W - padSide*2 - gap*(COLS-1)) / COLS;
+    const bh = 16;
+    for(let r=0;r<ROWS;r++){
+      for(let c=0;c<COLS;c++){
+        bricks.push({
+          x: padSide + c*(bw+gap),
+          y: padTop + r*(bh+gap),
+          w: bw, h: bh, alive: true, color: rowColors[r % rowColors.length]
+        });
+      }
+    }
+  }
+
+  function roundRect(x,y,w,h,r){
+    ctx.beginPath();
+    ctx.moveTo(x+r,y);
+    ctx.arcTo(x+w,y,x+w,y+h,r);
+    ctx.arcTo(x+w,y+h,x,y+h,r);
+    ctx.arcTo(x,y+h,x,y,r);
+    ctx.arcTo(x,y,x+w,y,r);
+    ctx.closePath();
+  }
+
+  function draw(){
+    ctx.clearRect(0,0,W,H);
+    // bricks
+    bricks.forEach(b => {
+      if(!b.alive) return;
+      ctx.fillStyle = b.color;
+      roundRect(b.x,b.y,b.w,b.h,3);
+      ctx.fill();
+    });
+    // paddle
+    ctx.fillStyle = '#f4d35e';
+    roundRect(paddle.x, paddle.y, paddle.w, paddle.h, 6);
+    ctx.fill();
+    // ball
+    ctx.fillStyle = '#f0f0f5';
+    ctx.beginPath();
+    ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI*2);
+    ctx.fill();
+    // lives
+    ctx.fillStyle = '#7a7a90';
+    ctx.font = '11px monospace';
+    ctx.fillText('lives: ' + '●'.repeat(lives), 12, H - 8);
+  }
+
+  function update(){
+    ball.x += ball.dx;
+    ball.y += ball.dy;
+
+    if(ball.x - ball.r < 0){ ball.x = ball.r; ball.dx *= -1; }
+    if(ball.x + ball.r > W){ ball.x = W - ball.r; ball.dx *= -1; }
+    if(ball.y - ball.r < 0){ ball.y = ball.r; ball.dy *= -1; }
+
+    // paddle collision
+    if(ball.y + ball.r > paddle.y && ball.y + ball.r < paddle.y + paddle.h &&
+       ball.x > paddle.x && ball.x < paddle.x + paddle.w && ball.dy > 0){
+      const hit = (ball.x - (paddle.x + paddle.w/2)) / (paddle.w/2);
+      ball.dy = -Math.abs(ball.dy);
+      ball.dx = hit * Math.abs(ball.dy) * 1.5;
+    }
+
+    // brick collision
+    for(const b of bricks){
+      if(!b.alive) continue;
+      if(ball.x + ball.r > b.x && ball.x - ball.r < b.x + b.w &&
+         ball.y + ball.r > b.y && ball.y - ball.r < b.y + b.h){
+        b.alive = false;
+        ball.dy *= -1;
+        score += 10;
+        scoreEl.textContent = score;
+        break;
+      }
+    }
+
+    // ball lost
+    if(ball.y - ball.r > H){
+      lives--;
+      if(lives <= 0){
+        gameOver(false);
+        return;
+      }
+      ball.x = W/2; ball.y = H - 50;
+      ball.dx = W*0.0055; ball.dy = -W*0.0055;
+    }
+
+    // win check
+    if(bricks.every(b => !b.alive)){
+      gameOver(true);
+      return;
+    }
+
+    draw();
+    raf = requestAnimationFrame(update);
+  }
+
+  function gameOver(won){
+    running = false;
+    cancelAnimationFrame(raf);
+    if(score > best){
+      best = score;
+      localStorage.setItem('ricochet-best', best);
+      bestEl.textContent = best;
+    }
+    overlayTitle.textContent = won ? 'You Win!' : 'Game Over';
+    overlayText.textContent = 'Score: ' + score + (score >= best && score > 0 ? ' — new best!' : '');
+    startBtn.textContent = 'Play Again';
+    overlay.classList.remove('hidden');
+  }
+
+  function start(){
+    reset();
+    running = true;
+    overlay.classList.add('hidden');
+    draw();
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(update);
+  }
+
+  startBtn.addEventListener('click', start);
+
+  function moveTo(clientX){
+    const rect = canvas.getBoundingClientRect();
+    const x = (clientX - rect.left);
+    paddle.x = Math.max(0, Math.min(W - paddle.w, x - paddle.w/2));
+  }
+
+  canvas.addEventListener('touchmove', e => {
+    if(!running) return;
+    e.preventDefault();
+    moveTo(e.touches[0].clientX);
+  }, {passive:false});
+
+  canvas.addEventListener('mousemove', e => {
+    if(!running) return;
+    moveTo(e.clientX);
+  });
+
+  window.addEventListener('resize', resize);
+  resize();
+  reset();
+  draw();
+})();
+</script>
+</body>
+</html>
